@@ -1,0 +1,106 @@
+name: Build Ghostgram IPA
+
+# Кладётся в .github/workflows/ghostgram-ipa.yml в ТВОЁМ форке ichmagmaus111/ghostgram.
+# Секреты репозитория: TG_API_ID и TG_API_HASH (из https://my.telegram.org).
+# Результат: артефакт Ghostgram-ipa (неподписанный по-настоящему IPA: внутри "фейковая" подпись
+# апстрима, AltStore / Sideloadly перепишут её своей).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: xcode-27          # macOS 27 + Xcode 27, только Apple Silicon
+    timeout-minutes: 350       # лимит GitHub - 360; первая сборка без кэша очень долгая
+
+    steps:
+      - name: Checkout (с сабмодулями)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Выбрать Xcode 27.x
+        run: |
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_27.1*.app 2>/dev/null | head -1 || true)
+          [ -n "$X" ] || X=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
+          echo "Using $X"
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
+      - name: Конфиг сборки
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          cfg = {
+              # bundle_id и team_id должны совпадать с фейковыми профилями из build-system/fake-codesigning,
+              # иначе Make.py не найдёт подходящий профиль. AltStore всё равно сменит bundle id при подписи.
+              "bundle_id": "ph.telegra.Telegraph",
+              "team_id": "C67CF9S4VU",
+              "api_id": os.environ["TG_API_ID"],
+              "api_hash": os.environ["TG_API_HASH"],
+              "app_center_id": "0",
+              "is_internal_build": "false",
+              "is_appstore_build": "false",
+              "appstore_id": "0",
+              "app_specific_url_scheme": "tg",
+              "premium_iap_product_id": "",
+              "enable_siri": False,
+              "enable_icloud": False,
+          }
+          json.dump(cfg, open("build-system/ghostgram-configuration.json", "w"), indent=2)
+          PY
+
+      - name: Патчи сабмодулей и привязка Bazel к Xcode
+        # тот же шаг, что в build-system/GGBuildRelease.sh: ставит патчи rules_apple и tgcalls
+        # и пишет GGXcode.bazelrc, дальше скрипт сам выходит
+        run: GG_PATCHES_ONLY=1 build-system/GGBuild.sh
+
+      - name: Восстановить кэш Bazel
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-${{ github.sha }}
+          restore-keys: |
+            bazel-
+
+      - name: Импорт фейковых сертификатов
+        run: python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+
+      - name: Сборка (release_arm64, без VPN-ядра)
+        run: |
+          mkdir -p build-output/ipa
+          python3 -u build-system/Make/Make.py --overrideXcodeVersion \
+            --cacheDir "$HOME/telegram-bazel-cache" \
+            build \
+            --configurationPath build-system/ghostgram-configuration.json \
+            --codesigningInformationPath build-system/fake-codesigning \
+            --buildNumber=${{ github.run_number }} \
+            --configuration=release_arm64 \
+            --outputBuildArtifactsPath build-output/ipa
+
+      - name: Сохранить кэш Bazel (даже если сборка упала)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-${{ github.sha }}
+
+      - name: Собрать IPA
+        run: |
+          if [ -f build-output/ipa/Telegram.ipa ]; then
+            mv -f build-output/ipa/Telegram.ipa build-output/ipa/Ghostgram.ipa
+          fi
+          ls -la build-output/ipa
+
+      - name: Выложить артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: Ghostgram-ipa
+          path: build-output/ipa/Ghostgram.ipa
+          retention-days: 7
+          if-no-files-found: error
