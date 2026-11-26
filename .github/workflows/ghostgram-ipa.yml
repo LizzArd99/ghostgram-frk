@@ -68,6 +68,37 @@ jobs:
           restore-keys: |
             bazel-
 
+      - name: Продлить просроченные фейковые профили
+        # Профили апстрима истекли 2026-10-30, rules_apple падает с
+        # "provisioning profile ExpirationDate ... is in the past".
+        # Достаём plist, ставим дату 2036 и заново подписываем CMS одноразовым ключом
+        # (Make.py и rules_apple читают профиль через openssl smime -verify -noverify).
+        run: |
+          set -euo pipefail
+          DIR=build-system/fake-codesigning/profiles
+          TMP="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+              -subj "/CN=Renewed Fake Profile Signer" \
+              -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null
+          for f in "$DIR"/*.mobileprovision; do
+              openssl smime -inform der -verify -noverify -in "$f" -out "$TMP/in.plist" 2>/dev/null
+              python3 - "$TMP/in.plist" "$TMP/out.plist" <<'PY'
+          import re, sys
+          s = open(sys.argv[1], encoding="utf-8").read()
+          s2, n = re.subn(r"(<key>ExpirationDate</key>\s*<date>)\d{4}(-[^<]*</date>)", r"\g<1>2036\g<2>", s)
+          if n != 1:
+              sys.exit("ExpirationDate not found exactly once")
+          open(sys.argv[2], "w", encoding="utf-8").write(s2)
+          PY
+              openssl smime -sign -binary -nodetach -outform der \
+                  -signer "$TMP/cert.pem" -inkey "$TMP/key.pem" \
+                  -in "$TMP/out.plist" -out "$f.new" 2>/dev/null
+              openssl smime -inform der -verify -noverify -in "$f.new" 2>/dev/null \
+                  | grep -A1 "<key>ExpirationDate</key>" | tail -1 | grep -q "<date>2036-"
+              mv -f "$f.new" "$f"
+              echo "renewed: $(basename "$f")"
+          done
+
       - name: Импорт фейковых сертификатов
         run: python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
 
