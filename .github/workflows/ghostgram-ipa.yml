@@ -21,13 +21,22 @@ jobs:
           fetch-depth: 1
 
       - name: Выбрать Xcode 27.x
+        # На образе один и тот же Xcode лежит под несколькими именами (Xcode_27.1.app, Xcode_27.1.0.app...).
+        # Bazel видит разные пути к одному Xcode и падает на симлинке __bazel_developer_dir_*
+        # ("already exists but points to ... instead of ..."). Оставляем один путь: удаляем алиасы-симлинки.
         run: |
-          ls -d /Applications/Xcode*.app
+          set -euo pipefail
+          ls -la /Applications | grep -i xcode || true
           X=$(ls -d /Applications/Xcode_27.1*.app 2>/dev/null | head -1 || true)
           [ -n "$X" ] || X=$(ls -d /Applications/Xcode_27*.app | sort -V | tail -1)
-          echo "Using $X"
-          sudo xcode-select -s "$X/Contents/Developer"
+          REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$X")
+          echo "Using $X -> $REAL"
+          for p in /Applications/Xcode*.app; do
+            if [ -L "$p" ]; then sudo rm -f "$p"; fi
+          done
+          sudo xcode-select -s "$REAL/Contents/Developer"
           xcodebuild -version
+          ls -d /Applications/Xcode*.app
 
       - name: Конфиг сборки
         env:
