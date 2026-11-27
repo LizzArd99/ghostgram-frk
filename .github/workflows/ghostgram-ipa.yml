@@ -32,8 +32,11 @@ jobs:
           REAL=$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$X")
           echo "Using $X -> $REAL"
           for p in /Applications/Xcode*.app; do
-            if [ -L "$p" ]; then sudo rm -f "$p"; fi
+            if [ -L "$p" ] && [ "$p" != "/Applications/Xcode.app" ]; then sudo rm -f "$p"; fi
           done
+          # /Applications/Xcode.app оставляем и направляем на выбранный Xcode:
+          # скрипты сборки dav1d жёстко прописывают -isysroot /Applications/Xcode.app/...
+          sudo ln -sfn "$REAL" /Applications/Xcode.app
           sudo xcode-select -s "$REAL/Contents/Developer"
           xcodebuild -version
           ls -d /Applications/Xcode*.app
